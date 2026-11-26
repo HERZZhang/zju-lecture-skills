@@ -40,23 +40,33 @@ def _file_url(path):
     return "file:///" + p
 
 
-# Markdown 会把 \( \) \[ \] 当成转义字符吃掉反斜杠，导致 KaTeX 定界符失效。
-# 渲染前先用占位符保护，渲染后再还原。
-_LATEX_GUARDS = [
-    ("\\(", "ZJLPAREN"), (("\\)"), "ZJRPAREN"),
-    ("\\[", "ZJLBRACKET"), ("\\]", "ZJBRACKET"),
-]
+# Markdown 会把公式里的 \_ \{ \} \( \) 等当成转义/强调语法吃掉，导致 KaTeX 拿不到原始公式。
+# 做法：渲染 Markdown 前把整段公式替换为占位符，渲染后再原样还原，交给 KaTeX 渲染。
+import re
+
+_FORMULA_PATTERNS = (
+    re.compile(r"\$\$.*?\$\$", re.S),
+    re.compile(r"\\\[.*?\\\]", re.S),
+    re.compile(r"\\\(.*?\\\)", re.S),
+    re.compile(r"(?<![\$\\])\$(?!\$)([^\n$]+?)\$(?!\$)"),
+)
 
 
-def _protect_latex(text):
-    for src, tok in _LATEX_GUARDS:
-        text = text.replace(src, tok)
-    return text
+def _protect_formulas(text):
+    store = []
+
+    def repl(m):
+        store.append(m.group(0))
+        return f"ZJFORMULA{len(store) - 1}Z"
+
+    for regex in _FORMULA_PATTERNS:
+        text = regex.sub(repl, text)
+    return text, store
 
 
-def _restore_latex(html):
-    for src, tok in _LATEX_GUARDS:
-        html = html.replace(tok, src)
+def _restore_formulas(html, store):
+    for i, formula in enumerate(store):
+        html = html.replace(f"ZJFORMULA{i}Z", formula)
     return html
 
 
@@ -73,9 +83,11 @@ def render_pdf(md_path, pdf_path=None, progress=None):
         text = f.read()
 
     import markdown as mdlib
+    protected, formulas = _protect_formulas(text)
     html_body = mdlib.markdown(
-        _protect_latex(text), extensions=["tables", "fenced_code", "sane_lists"])
-    html_body = _restore_latex(html_body)
+        protected,
+        extensions=["tables", "fenced_code", "sane_lists", "nl2br"])
+    html_body = _restore_formulas(html_body, formulas)
 
     katex_css = _file_url(os.path.join(KATEX_DIR, "katex.min.css"))
     katex_js = _file_url(os.path.join(KATEX_DIR, "katex.min.js"))
